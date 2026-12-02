@@ -1,0 +1,32 @@
+{
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "authorizedRedirectUris": [
+          "https://disa-sefty.firebaseapp.com/__/auth/handler",
+          "http://localhost"
+        ]
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "database": {
+    "rules": "database.rules.json"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "predeploy": ["npm --prefix \"$RESOURCE_DIR\" run build"]
+    }
+  ],
+  "emulators": {
+    "functions": { "port": 5002 },
+    "firestore": { "port": 8085 },
+    "ui": { "enabled": true, "port": 4005 },
+    "hub": { "port": 4405 },
+    "logging": { "port": 4505 }
+  }
+}

@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #fafafa;
+  --fg: #111315;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d0f;
+    --fg: #f4f4f5;
+  }
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+}

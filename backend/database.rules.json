@@ -1,0 +1,20 @@
+{
+  "rules": {
+    "device_status": {
+      "$deviceId": {
+        ".read": "auth != null && (auth.token.admin === true || root.child('acl/' + $deviceId + '/' + auth.uid).val() === true)",
+        ".write": false
+      }
+    },
+    "live_locations": {
+      "$deviceId": {
+        ".read": "auth != null && (auth.token.admin === true || root.child('acl/' + $deviceId + '/' + auth.uid).val() === true)",
+        ".write": false
+      }
+    },
+    "acl": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}

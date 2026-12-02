@@ -1,0 +1,77 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Active guardian relationship deterministic doc: {deviceId}_{guardianUid}
+    function isActiveGuardian(deviceId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/guardian_relationships/$(deviceId + '_' + request.auth.uid)) &&
+        get(/databases/$(database)/documents/guardian_relationships/$(deviceId + '_' + request.auth.uid)).data.status == 'active';
+    }
+
+    function isDeviceOwner(deviceId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+        get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid;
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid);
+      // Prevent self-escalation to ADMIN
+      allow update: if isAdmin() || (isOwner(uid) && !('ADMIN' in request.resource.data.roles));
+    }
+
+    match /devices/{deviceId} {
+      // Never expose secretHex to clients; only Cloud Functions/Admin read secrets
+      allow read: if isAdmin() || isDeviceOwner(deviceId) || isActiveGuardian(deviceId);
+      allow write: if isAdmin();
+    }
+
+    match /guardian_relationships/{relId} {
+      allow read: if isAdmin() ||
+        (isSignedIn() && (resource.data.wearerUid == request.auth.uid || resource.data.guardianUid == request.auth.uid));
+      allow create: if isSignedIn() && request.resource.data.wearerUid == request.auth.uid;
+      allow update: if isAdmin() ||
+        (isSignedIn() && resource.data.wearerUid == request.auth.uid);
+    }
+
+    match /emergency_events/{eventId} {
+      allow read: if isAdmin() ||
+        (isSignedIn() && (resource.data.wearerUid == request.auth.uid || isActiveGuardian(resource.data.deviceId)));
+      allow write: if isAdmin();
+    }
+
+    match /location_history/{recordId} {
+      allow read: if isAdmin() ||
+        (isSignedIn() && (isDeviceOwner(resource.data.deviceId) || isActiveGuardian(resource.data.deviceId)));
+      allow write: if false; // Server-only via Cloud Functions
+    }
+
+    match /relay_reports/{reportId} {
+      allow read: if isAdmin() ||
+        (isSignedIn() && (resource.data.observerUid == request.auth.uid || isDeviceOwner(resource.data.deviceId)));
+      allow write: if false; // Server-only via ingestRelayReport Cloud Function
+    }
+
+    match /community_relay_settings/{uid} {
+      allow read, write: if isOwner(uid) || isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false; // Server-only
+    }
+  }
+}

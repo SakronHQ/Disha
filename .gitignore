@@ -1,0 +1,38 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Firmware (PlatformIO)
+firmware/.pio/
+firmware/.vscode/
+
+# Flutter
+mobile/.dart_tool/
+mobile/.packages
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/ios/Pods/
+mobile/android/.gradle/
+mobile/**/google-services.json
+mobile/**/GoogleService-Info.plist
+
+# Backend (Firebase)
+backend/functions/node_modules/
+backend/functions/lib/
+backend/.firebase/
+backend/**/.env*
+!backend/**/.env.example
+
+# Admin (Next.js)
+admin/node_modules/
+admin/.next/
+admin/out/
+admin/.env*
+!admin/.env.example
+
+*.log
+mobile/android/build/
+.agents/
