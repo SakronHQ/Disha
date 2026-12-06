@@ -76,5 +76,13 @@ export async function POST(req: NextRequest) {
     `).run(incId, deviceId, lat, lng, motionState, nowMs, nowMs);
   }
 
-  return NextResponse.json({ ok: true });
+  const row = db
+    .prepare("SELECT admin_message, admin_message_at_ms FROM devices WHERE device_id = ?")
+    .get(deviceId) as { admin_message?: string; admin_message_at_ms?: number } | undefined;
+
+  return NextResponse.json({
+    ok: true,
+    message: row?.admin_message ?? "",
+    messageAtMs: row?.admin_message_at_ms ?? 0,
+  });
 }

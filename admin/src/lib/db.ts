@@ -26,6 +26,8 @@ export function getDb(): DatabaseSync {
       motion_state TEXT DEFAULT 'UNKNOWN',
       battery_pct INTEGER DEFAULT 0,
       sos_active INTEGER DEFAULT 0,
+      admin_message TEXT DEFAULT '',
+      admin_message_at_ms INTEGER DEFAULT 0,
       last_seen_ms INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS incidents (
@@ -39,6 +41,18 @@ export function getDb(): DatabaseSync {
       updated_at_ms INTEGER NOT NULL
     );
   `);
+
+  // Migrate existing disha.db if created before admin_message columns
+  for (const sql of [
+    "ALTER TABLE devices ADD COLUMN admin_message TEXT DEFAULT ''",
+    "ALTER TABLE devices ADD COLUMN admin_message_at_ms INTEGER DEFAULT 0",
+  ]) {
+    try {
+      db.exec(sql);
+    } catch {
+      // column already exists
+    }
+  }
 
   globalForDb.__dishaDb = db;
   return db;

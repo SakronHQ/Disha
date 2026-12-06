@@ -38,6 +38,10 @@ BuzzerDriver buzzer(PIN_BUZZER);
 U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
 
 QueueHandle_t httpQueue = nullptr;
+portMUX_TYPE msgMux = portMUX_INITIALIZER_UNLOCKED;
+char oledMessage[65] = "";
+uint64_t lastAdminMsgAt = 0;
+volatile bool newAdminMsgPending = false;
 volatile bool wifiConnected = false;
 volatile int lastHttpCode = 0;
 
@@ -135,8 +139,17 @@ void drawOled(const BatteryReading& bat) {
     oled.printf("GPS:Wait (Sat:%u)", gps.satellites);
   }
 
-  oled.setCursor(0, 54);
+  oled.setCursor(0, 52);
   oled.printf("IMU:%s", MotionClassifier::stateName(motion.currentState()));
+
+  char msgCopy[65]{};
+  portENTER_CRITICAL(&msgMux);
+  strncpy(msgCopy, oledMessage, sizeof(msgCopy) - 1);
+  portEXIT_CRITICAL(&msgMux);
+  if (msgCopy[0] != '\0') {
+    oled.setCursor(0, 63);
+    oled.printf("MSG:%.16s", msgCopy);
+  }
   oled.sendBuffer();
 }
 
@@ -167,6 +180,22 @@ void httpWorkerTask(void*) {
       if (http.begin(INGEST_URL)) {
         http.addHeader("Content-Type", "application/json");
         lastHttpCode = http.POST(reinterpret_cast<uint8_t*>(pkt.json), strlen(pkt.json));
+        if (lastHttpCode >= 200 && lastHttpCode < 300) {
+          String resp = http.getString();
+          JsonDocument respDoc;
+          if (!deserializeJson(respDoc, resp)) {
+            const char* msg = respDoc["message"] | "";
+            const uint64_t msgAt = respDoc["messageAtMs"] | 0ULL;
+            if (msgAt > lastAdminMsgAt) {
+              lastAdminMsgAt = msgAt;
+              portENTER_CRITICAL(&msgMux);
+              strncpy(oledMessage, msg, sizeof(oledMessage) - 1);
+              oledMessage[sizeof(oledMessage) - 1] = '\0';
+              portEXIT_CRITICAL(&msgMux);
+              newAdminMsgPending = (msg[0] != '\0');
+            }
+          }
+        }
         http.end();
       } else {
         lastHttpCode = -1;
@@ -235,7 +264,11 @@ void loop() {
   const BatteryReading bat = BatteryMonitor::fromAdcMillivolts(
       adcMv, ADC_DIVIDER_RATIO, ADC_CALIBRATION_FACTOR, charging);
 
-  // 4. Immediate SOS Button trigger
+  // 4. Immediate SOS Button trigger + New Admin Message chirp
+  if (newAdminMsgPending) {
+    newAdminMsgPending = false;
+    buzzer.beepPattern(80, 80, 2, nowMs);
+  }
   const bool pressed = (digitalRead(PIN_SOS_BTN) == LOW);
   if (sosBtn.update(pressed, nowMs) == SosButtonEvent::SOS_ACTIVATED) {
     currentEventId = esp_random();

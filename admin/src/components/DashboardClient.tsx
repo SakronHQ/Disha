@@ -64,6 +64,8 @@ export default function DashboardClient() {
   const [dark, setDark] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"overview" | "sos" | "telemetry">("overview");
+  const [msgText, setMsgText] = useState("");
+  const [msgStatus, setMsgStatus] = useState<string | null>(null);
   const lastAlertedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -427,6 +429,40 @@ export default function DashboardClient() {
                 ) : (
                   <p className="text-sm text-muted-foreground">No telemetry received yet.</p>
                 )}
+
+                <form
+                  className="mt-4 flex gap-2 border-t border-border pt-4"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setMsgStatus(null);
+                    const targetId = primaryDevice?.device_id ?? "disha-dev-001";
+                    const res = await fetch("/api/message", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ deviceId: targetId, message: msgText }),
+                    });
+                    if (res.ok) {
+                      setMsgStatus("Queued for ESP32 OLED");
+                      setMsgText("");
+                      fetchState();
+                    }
+                  }}
+                >
+                  <input
+                    value={msgText}
+                    onChange={(e) => setMsgText(e.target.value)}
+                    maxLength={64}
+                    placeholder="Send message to 1.3in OLED..."
+                    className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                  >
+                    Send
+                  </button>
+                </form>
+                {msgStatus && <p className="mt-1.5 text-[11px] text-emerald-500">{msgStatus}</p>}
               </section>
             </div>
           )}
