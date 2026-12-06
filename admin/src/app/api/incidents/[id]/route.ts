@@ -1,34 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminApp } from "@/lib/firebase-admin";
+import { getDb } from "@/lib/db";
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  // ponytail: open-admin mode requested by user; add requireAdminSession() before production
   const { id } = await context.params;
-  const { action, responder } = await req.json();
-  const db = getAdminApp().firestore();
-  const ref = db.collection("emergency_events").doc(id);
+  const { action } = await req.json();
+  const db = getDb();
   const nowMs = Date.now();
 
   if (action === "acknowledge") {
-    await ref.update({ status: "acknowledged", ackByUid: "admin-console", ackAtMs: nowMs });
+    db.prepare("UPDATE incidents SET status = 'acknowledged', updated_at_ms = ? WHERE id = ?").run(
+      nowMs,
+      id
+    );
   } else if (action === "resolve") {
-    await ref.update({ status: "resolved", resolvedByUid: "admin-console", resolvedAtMs: nowMs });
-  } else if (action === "assign" && typeof responder === "string") {
-    await ref.update({ assignedResponder: responder });
+    const inc = db.prepare("SELECT device_id FROM incidents WHERE id = ?").get(id) as
+      | { device_id: string }
+      | undefined;
+    db.prepare("UPDATE incidents SET status = 'resolved', updated_at_ms = ? WHERE id = ?").run(
+      nowMs,
+      id
+    );
+    if (inc) {
+      db.prepare("UPDATE devices SET sos_active = 0 WHERE device_id = ?").run(inc.device_id);
+    }
   } else {
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
   }
-
-  await db.collection("audit_logs").add({
-    actorUid: "admin-console",
-    action: `ADMIN_${String(action).toUpperCase()}`,
-    targetId: id,
-    metadata: { responder: responder ?? null },
-    timestampMs: nowMs,
-  });
 
   return NextResponse.json({ ok: true });
 }

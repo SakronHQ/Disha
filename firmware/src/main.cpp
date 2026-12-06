@@ -1,7 +1,10 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <HTTPClient.h>
 #include <HardwareSerial.h>
 #include <TinyGPSPlus.h>
+#include <U8g2lib.h>
+#include <WiFi.h>
 #include <Wire.h>
 
 #include "config.h"
@@ -11,43 +14,42 @@
 #include "hardware/sos_button/sos_button.h"
 #include "hardware/buzzer/buzzer_driver.h"
 #include "hardware/battery/battery_monitor.h"
-#include "security/hmac_auth.h"
-#include "storage/offline_queue.h"
-#include "communication/wifi/wifi_manager.h"
-#include "communication/ble/ble_beacon.h"
 
 namespace {
-// ponytail: provision per-device ID & 32-byte secret via NVS/BLE pairing before deployment
+// Configure your Wi-Fi / phone hotspot and deployed Admin URL (Render / Railway)
 constexpr const char* DEVICE_ID = "disha-dev-001";
-const uint8_t DEVICE_SECRET[32] = {
-    0x44, 0x49, 0x53, 0x48, 0x41, 0x5F, 0x44, 0x45,
-    0x56, 0x5F, 0x53, 0x45, 0x43, 0x52, 0x45, 0x54,
-    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
-    0x38, 0x39, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46};
+constexpr const char* WIFI_SSID = "Disha-Hotspot";
+constexpr const char* WIFI_PASS = "change-me-hotspot";
+constexpr const char* INGEST_URL = "https://your-disha-admin.onrender.com/api/ingest";
 
-// ponytail: configure via NVS Preferences in production; defaults for initial bench bring-up
-const TrustedWifiAp TRUSTED_APS[] = {
-    {"Disha-Hotspot", "change-me-hotspot"},
+struct HttpPayload {
+  char json[448];
+  bool isSos;
 };
-// ponytail: deployed Vercel domain
-constexpr const char* HEALTH_URL = "https://adminpanel-gamma-ten.vercel.app/api/health";
-constexpr const char* INGEST_URL = "https://adminpanel-gamma-ten.vercel.app/api/ingest-device";
 
 HardwareSerial gpsSerial(1);
 TinyGPSPlus tinyGps;
 GpsManager gpsMgr(GPS_STALE_MS);
 MotionClassifier motion;
-SosButton sosBtn(SOS_DEBOUNCE_MS, SOS_LONG_PRESS_MS, SOS_CANCEL_WINDOW_MS);
+// 50ms debounce, 300ms deliberate press, immediate SOS activation (0ms cancel window)
+SosButton sosBtn(SOS_DEBOUNCE_MS, 300, 0);
 BuzzerDriver buzzer(PIN_BUZZER);
-OfflineQueue offlineQueue;
-WifiManager wifiMgr(HEALTH_URL, INGEST_URL);
-BleBeacon bleBeacon;
+// 1.3" SH1106 I2C OLED (0x3C) sharing GPIO 8 (SDA) / GPIO 9 (SCL) with MPU6050
+U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+
+QueueHandle_t httpQueue = nullptr;
+volatile bool wifiConnected = false;
+volatile int lastHttpCode = 0;
 
 bool mpuAvailable = false;
+bool oledAvailable = false;
+float lastAx = 0, lastAy = 0, lastAz = 1.0f;
+float lastGx = 0, lastGy = 0, lastGz = 0;
+
 uint32_t currentEventId = 0;
 uint32_t lastImuMs = 0;
 uint32_t lastReportMs = 0;
-uint32_t lastBleRefreshMs = 0;
+uint32_t lastOledMs = 0;
 
 bool readMpu6050(float& axG, float& ayG, float& azG,
                  float& gxDps, float& gyDps, float& gzDps) {
@@ -70,47 +72,107 @@ bool readMpu6050(float& axG, float& ayG, float& azG,
   return true;
 }
 
-void buildAndSendEvent(const SafetyEvent& ev, const BatteryReading& bat) {
+void enqueueTelemetry(bool isSos, const BatteryReading& bat, uint32_t nowMs) {
+  if (!httpQueue) return;
+
   JsonDocument doc;
   doc["deviceId"] = DEVICE_ID;
-  doc["eventId"] = ev.eventId;
-  doc["isSos"] = ev.isSos;
-  doc["uptimeMs"] = ev.timestampMs;
+  doc["isSos"] = isSos;
+  doc["eventId"] = isSos ? currentEventId : 0;
+  doc["uptimeMs"] = nowMs;
   doc["batteryPct"] = bat.percent;
   doc["charging"] = bat.charging;
-  doc["motionState"] = MotionClassifier::stateName(ev.motion);
-  doc["gpsValid"] = ev.gps.isFresh;
-  if (ev.gps.hasFix) {
-    doc["lat"] = ev.gps.lat;
-    doc["lng"] = ev.gps.lng;
-    doc["speedMps"] = ev.gps.speedMps;
-    doc["accuracyM"] = ev.gps.accuracyM;
-    doc["gpsAgeMs"] = ev.timestampMs - ev.gps.fixTimestampMs;
+  doc["motionState"] = MotionClassifier::stateName(motion.currentState());
+  doc["ax"] = serialized(String(lastAx, 2));
+  doc["ay"] = serialized(String(lastAy, 2));
+  doc["az"] = serialized(String(lastAz, 2));
+  doc["gx"] = serialized(String(lastGx, 1));
+  doc["gy"] = serialized(String(lastGy, 1));
+  doc["gz"] = serialized(String(lastGz, 1));
+
+  const GpsFix& gps = gpsMgr.latest();
+  doc["gpsValid"] = gps.isFresh;
+  doc["satellites"] = gps.satellites;
+  if (gps.hasFix) {
+    doc["lat"] = gps.lat;
+    doc["lng"] = gps.lng;
+    doc["speedMps"] = gps.speedMps;
+    doc["accuracyM"] = gps.accuracyM;
   }
 
-  String body;
-  serializeJson(doc, body);
-  bleBeacon.updateGattEventJson(body.c_str());
+  HttpPayload pkt{};
+  pkt.isSos = isSos;
+  serializeJson(doc, pkt.json, sizeof(pkt.json));
 
-  uint8_t sig[32];
-  dishasec::hmacSha256(DEVICE_SECRET, 32,
-                       reinterpret_cast<const uint8_t*>(body.c_str()),
-                       body.length(), sig);
-  char sigHex[65];
-  for (int i = 0; i < 32; ++i) snprintf(&sigHex[i * 2], 3, "%02x", sig[i]);
-
-  if (!wifiMgr.postJsonSigned(body.c_str(), sigHex)) {
-    offlineQueue.push(ev);
+  if (xQueueSend(httpQueue, &pkt, 0) != pdTRUE && isSos) {
+    // Make room if queue is full so SOS is never dropped
+    HttpPayload dropped{};
+    xQueueReceive(httpQueue, &dropped, 0);
+    xQueueSend(httpQueue, &pkt, 0);
   }
 }
 
-void refreshBle(const BatteryReading& bat, uint32_t nowMs) {
-  const uint32_t windowIdx = (nowMs / 1000) / EPHEMERAL_WINDOW_S;
-  const auto payload = dishasec::buildBleAdvPayload(
-      DEVICE_SECRET, windowIdx, sosBtn.isSosActive(),
-      gpsMgr.latest().isFresh, bat.low, motion.currentState(),
-      currentEventId, nowMs / 1000);
-  bleBeacon.updateAdvertising(payload, sosBtn.isSosActive());
+void drawOled(const BatteryReading& bat) {
+  if (!oledAvailable) return;
+  oled.clearBuffer();
+  oled.setFont(u8g2_font_6x12_tf);
+
+  oled.setCursor(0, 12);
+  if (sosBtn.isSosActive()) {
+    oled.print("!! SOS ACTIVE !!");
+  } else {
+    oled.printf("DISHA  BAT:%u%%", bat.percent);
+  }
+
+  oled.setCursor(0, 26);
+  oled.printf("WiFi:%s HTTP:%d", wifiConnected ? "OK" : "..", lastHttpCode);
+
+  const GpsFix& gps = gpsMgr.latest();
+  oled.setCursor(0, 40);
+  if (gps.isFresh) {
+    oled.printf("%.4f,%.4f", gps.lat, gps.lng);
+  } else {
+    oled.printf("GPS:Wait (Sat:%u)", gps.satellites);
+  }
+
+  oled.setCursor(0, 54);
+  oled.printf("IMU:%s", MotionClassifier::stateName(motion.currentState()));
+  oled.sendBuffer();
+}
+
+// Core 0 task: handles Wi-Fi & HTTPClient POST so Core 1 (sensors/OLED/SOS) never freezes
+void httpWorkerTask(void*) {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  uint32_t lastReconnectMs = 0;
+  HttpPayload pkt{};
+
+  for (;;) {
+    wifiConnected = (WiFi.status() == WL_CONNECTED);
+    if (!wifiConnected) {
+      const uint32_t now = millis();
+      if (now - lastReconnectMs >= 10000) {
+        lastReconnectMs = now;
+        WiFi.disconnect(false);
+        WiFi.begin(WIFI_SSID, WIFI_PASS);
+      }
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+
+    if (xQueueReceive(httpQueue, &pkt, pdMS_TO_TICKS(250)) == pdTRUE) {
+      HTTPClient http;
+      http.setTimeout(5000);
+      if (http.begin(INGEST_URL)) {
+        http.addHeader("Content-Type", "application/json");
+        lastHttpCode = http.POST(reinterpret_cast<uint8_t*>(pkt.json), strlen(pkt.json));
+        http.end();
+      } else {
+        lastHttpCode = -1;
+      }
+    }
+  }
 }
 }  // namespace
 
@@ -129,14 +191,24 @@ void setup() {
   Wire.write(0x00); // Wake MPU6050
   mpuAvailable = (Wire.endTransmission(true) == 0);
 
-  wifiMgr.setTrustedNetworks(TRUSTED_APS, sizeof(TRUSTED_APS) / sizeof(TRUSTED_APS[0]));
-  bleBeacon.begin("Disha-Safety");
+  Wire.beginTransmission(0x3C);
+  oledAvailable = (Wire.endTransmission(true) == 0);
+  if (oledAvailable) {
+    oled.begin();
+    oled.clearBuffer();
+    oled.setFont(u8g2_font_6x12_tf);
+    oled.drawStr(0, 16, "Disha Starting...");
+    oled.sendBuffer();
+  }
+
+  httpQueue = xQueueCreate(16, sizeof(HttpPayload));
+  xTaskCreatePinnedToCore(httpWorkerTask, "http_worker", 8192, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
   const uint32_t nowMs = millis();
 
-  // 1. Feed GPS NMEA parser
+  // 1. Non-blocking GPS NMEA feed
   while (gpsSerial.available() > 0) {
     if (tinyGps.encode(gpsSerial.read()) && tinyGps.location.isUpdated() &&
         tinyGps.location.isValid()) {
@@ -152,69 +224,39 @@ void loop() {
   // 2. Sample MPU6050 at 5 Hz
   if ((nowMs - lastImuMs) >= IMU_SAMPLE_INTERVAL_MS) {
     lastImuMs = nowMs;
-    float ax, ay, az, gx, gy, gz;
-    if (readMpu6050(ax, ay, az, gx, gy, gz)) {
-      motion.update(ax, ay, az, gx, gy, gz, nowMs);
+    if (readMpu6050(lastAx, lastAy, lastAz, lastGx, lastGy, lastGz)) {
+      motion.update(lastAx, lastAy, lastAz, lastGx, lastGy, lastGz, nowMs);
     }
   }
 
-  // 3. Battery reading
+  // 3. Battery ADC
   const uint32_t adcMv = analogReadMilliVolts(PIN_VBAT_ADC);
   const bool charging = (digitalRead(PIN_CHG_STAT) == LOW);
   const BatteryReading bat = BatteryMonitor::fromAdcMillivolts(
       adcMv, ADC_DIVIDER_RATIO, ADC_CALIBRATION_FACTOR, charging);
 
-  // 4. SOS Button state machine
+  // 4. Immediate SOS Button trigger
   const bool pressed = (digitalRead(PIN_SOS_BTN) == LOW);
-  const auto btnEvent = sosBtn.update(pressed, nowMs);
-  if (btnEvent == SosButtonEvent::COUNTDOWN_STARTED) {
-    buzzer.beepPattern(150, 350, 10, nowMs);
-  } else if (btnEvent == SosButtonEvent::SOS_CANCELLED) {
-    buzzer.beepPattern(60, 60, 2, nowMs);
-  } else if (btnEvent == SosButtonEvent::SOS_ACTIVATED) {
+  if (sosBtn.update(pressed, nowMs) == SosButtonEvent::SOS_ACTIVATED) {
     currentEventId = esp_random();
     if (currentEventId == 0) currentEventId = 1;
-    buzzer.beepPattern(400, 200, 5, nowMs);
-    refreshBle(bat, nowMs);
-    SafetyEvent sosEv{currentEventId, nowMs, true, gpsMgr.latest(),
-                      motion.currentState(), bat.percent};
-    buildAndSendEvent(sosEv, bat);
+    buzzer.beepPattern(350, 150, 5, nowMs);
+    enqueueTelemetry(true, bat, nowMs);
   }
   buzzer.tick(nowMs);
 
-  // 5. BLE Relay Ack check
-  uint32_t ackedId = 0;
-  if (bleBeacon.consumeAckReceived(ackedId)) {
-    Serial.printf("[BLE] Relay ACK received for event %u\n", ackedId);
+  // 5. Refresh 1.3" OLED at 2 Hz
+  if ((nowMs - lastOledMs) >= 500) {
+    lastOledMs = nowMs;
+    drawOled(bat);
   }
 
-  // 6. Wi-Fi & Offline Queue flush
-  wifiMgr.tick(nowMs);
-  if (wifiMgr.isInternetAvailable() && !offlineQueue.empty()) {
-    SafetyEvent queued{};
-    if (offlineQueue.peek(queued)) {
-      buildAndSendEvent(queued, bat);
-      offlineQueue.pop();
-    }
-  }
-
-  // 7. Adaptive telemetry & BLE refresh
+  // 6. Adaptive HTTP telemetry (2s SOS, 5s moving, 15s stationary)
   const uint32_t interval = sosBtn.isSosActive()
       ? INTERVAL_SOS_MS
-      : (motion.currentState() == MotionState::STATIONARY
-             ? INTERVAL_STATIONARY_MS
-             : INTERVAL_MOVING_MS);
-
+      : (motion.currentState() == MotionState::STATIONARY ? 15000 : 5000);
   if ((nowMs - lastReportMs) >= interval) {
     lastReportMs = nowMs;
-    SafetyEvent ev{sosBtn.isSosActive() ? currentEventId : 0, nowMs,
-                   sosBtn.isSosActive(), gpsMgr.latest(),
-                   motion.currentState(), bat.percent};
-    buildAndSendEvent(ev, bat);
-  }
-
-  if ((nowMs - lastBleRefreshMs) >= (sosBtn.isSosActive() ? 2000 : 10000)) {
-    lastBleRefreshMs = nowMs;
-    refreshBle(bat, nowMs);
+    enqueueTelemetry(sosBtn.isSosActive(), bat, nowMs);
   }
 }
