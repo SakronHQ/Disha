@@ -2,6 +2,23 @@
 
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  BatteryCharging,
+  CheckCircle2,
+  LayoutDashboard,
+  MapPin,
+  Menu,
+  Moon,
+  Sun,
+  Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide-react";
 import type { DeviceRow } from "./LiveMap";
 import IncidentActions from "./IncidentActions";
 
@@ -24,7 +41,9 @@ interface StatePayload {
 }
 
 function playSosBeep() {
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return;
   const ctx = new Ctx();
   const osc = ctx.createOscillator();
@@ -42,7 +61,14 @@ function playSosBeep() {
 export default function DashboardClient() {
   const [data, setData] = useState<StatePayload>({ nowMs: Date.now(), devices: [], incidents: [] });
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [dark, setDark] = useState(true);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"overview" | "sos" | "telemetry">("overview");
   const lastAlertedIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
 
   async function fetchState() {
     try {
@@ -57,14 +83,14 @@ export default function DashboardClient() {
         if (lastAlertedIdRef.current !== active.id) {
           lastAlertedIdRef.current = active.id;
           if ("Notification" in window && Notification.permission === "granted") {
-            new Notification("Disha SOS Alert", {
+            new Notification("SOS BD Alert", {
               body: `Device ${active.device_id} triggered SOS (${active.motion_state ?? "UNKNOWN"})`,
             });
           }
         }
       }
     } catch {
-      // ignore transient network errors during 2s polling
+      // ignore transient network errors
     }
   }
 
@@ -76,110 +102,372 @@ export default function DashboardClient() {
   }, [soundEnabled]);
 
   const activeIncidents = data.incidents.filter((i) => i.status === "active");
+  const resolvedCount = data.incidents.filter((i) => i.status === "resolved").length;
   const onlineCount = data.devices.filter((d) => data.nowMs - d.last_seen_ms < 30_000).length;
+  const primaryDevice = data.devices[0] ?? null;
+  const primaryOnline = primaryDevice ? data.nowMs - primaryDevice.last_seen_ms < 30_000 : false;
+
+  const navItems = [
+    { id: "overview" as const, label: "Dashboard", icon: LayoutDashboard },
+    { id: "sos" as const, label: "SOS Sessions", icon: AlertTriangle },
+    { id: "telemetry" as const, label: "Telemetry", icon: Activity },
+  ];
+
+  const stats = [
+    {
+      name: "Active SOS",
+      value: activeIncidents.length,
+      icon: AlertCircle,
+      desc: "Emergencies requiring attention",
+      color: "text-red-500 bg-red-500/10 border-red-500/20",
+      pulse: activeIncidents.length > 0,
+    },
+    {
+      name: "Online Devices",
+      value: onlineCount,
+      icon: Wifi,
+      desc: "Heartbeat within 30s",
+      color: "text-emerald-500 bg-emerald-500/10 border-emerald-500/20",
+      pulse: false,
+    },
+    {
+      name: "Resolved Cases",
+      value: resolvedCount,
+      icon: CheckCircle2,
+      desc: "Safely resolved incidents",
+      color: "text-green-500 bg-green-500/10 border-green-500/20",
+      pulse: false,
+    },
+    {
+      name: "Total Incidents",
+      value: data.incidents.length,
+      icon: Activity,
+      desc: "Recorded in SQLite",
+      color: "text-orange-500 bg-orange-500/10 border-orange-500/20",
+      pulse: false,
+    },
+  ];
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 p-6">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800">
-        <div>
-          <h1 className="text-xl font-semibold">Disha Operations Console</h1>
-          <p className="text-sm text-zinc-500">Live SQLite + Leaflet Monitor (2s polling)</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              setSoundEnabled((v) => !v);
-              if (!soundEnabled) playSosBeep();
-              if ("Notification" in window && Notification.permission === "default") {
-                Notification.requestPermission();
-              }
-            }}
-            className="rounded border border-zinc-300 px-3 py-1.5 text-xs font-medium dark:border-zinc-700"
-          >
-            {soundEnabled ? "Sound: ON" : "Sound: OFF"}
-          </button>
-          <span className="rounded bg-emerald-600/10 px-2.5 py-1 text-xs font-medium text-emerald-500">
-            Live
-          </span>
-        </div>
-      </header>
-
-      {activeIncidents.length > 0 && (
-        <div className="rounded-lg border border-red-600 bg-red-600/10 p-4 text-red-600">
-          <div className="font-semibold">ACTIVE SOS ALERT ({activeIncidents.length})</div>
-          <div className="text-sm">
-            Device {activeIncidents[0].device_id} • Motion: {activeIncidents[0].motion_state ?? "UNKNOWN"}
-          </div>
-        </div>
+    <div className="flex min-h-dvh bg-background text-foreground">
+      {mobileOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation"
+          onClick={() => setMobileOpen(false)}
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden"
+        />
       )}
 
-      <section className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <KpiCard label="Devices" value={data.devices.length} />
-        <KpiCard label="Online (<30s)" value={onlineCount} />
-        <KpiCard label="Active SOS" value={activeIncidents.length} danger={activeIncidents.length > 0} />
-        <KpiCard label="Total Incidents" value={data.incidents.length} />
-      </section>
-
-      <LiveMap devices={data.devices} />
-
-      <section className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-        <h2 className="mb-3 text-base font-semibold">Live Device & MPU6050 Telemetry</h2>
-        {data.devices.length === 0 ? (
-          <p className="text-sm text-zinc-500">Waiting for ESP32-S3 POST to /api/ingest...</p>
-        ) : (
-          <div className="space-y-3">
-            {data.devices.map((d) => (
-              <div
-                key={d.device_id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200 p-3 text-xs dark:border-zinc-800"
-              >
-                <div>
-                  <span className="font-mono text-sm font-semibold">{d.device_id}</span>
-                  <span className="ml-2 text-zinc-500">
-                    Bat: {d.battery_pct}% • GPS: {d.gps_valid ? `${d.lat?.toFixed(5)}, ${d.lng?.toFixed(5)}` : "Wait"} (Sats: {d.satellites})
-                  </span>
-                </div>
-                <div className="font-mono text-zinc-400">
-                  {d.motion_state} | A({d.ax.toFixed(2)},{d.ay.toFixed(2)},{d.az.toFixed(2)}g) G({d.gx.toFixed(0)},{d.gy.toFixed(0)},{d.gz.toFixed(0)}°/s)
-                </div>
-              </div>
-            ))}
+      {/* Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-border bg-card transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <div className="flex h-16 items-center gap-3 border-b border-border px-5">
+          <div className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-red-500/20 bg-red-500/10 text-red-500">
+            <Activity className="h-5 w-5" />
+            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500" />
           </div>
-        )}
-      </section>
+          <div className="flex flex-col">
+            <span className="text-sm font-bold tracking-tight">SOS BD</span>
+            <span className="font-mono text-[10px] leading-none tracking-[0.16em] text-muted-foreground">
+              COMMAND CENTER
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            className="ml-auto rounded-lg p-2 text-muted-foreground hover:bg-muted lg:hidden"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
 
-      <section className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-        <h2 className="mb-3 text-base font-semibold">Emergency Incidents</h2>
-        {data.incidents.length === 0 ? (
-          <p className="text-sm text-zinc-500">No emergency incidents recorded.</p>
-        ) : (
-          <div className="space-y-2">
-            {data.incidents.map((ev) => (
-              <div
-                key={ev.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded border border-zinc-200 p-3 dark:border-zinc-800"
+        <nav className="flex-1 space-y-1 p-3">
+          <p className="px-3 pb-2 pt-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+            Operations
+          </p>
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileOpen(false);
+                }}
+                className={`relative flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors ${
+                  active
+                    ? "bg-primary/10 text-primary"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                }`}
               >
-                <div>
-                  <div className="font-mono text-sm font-medium">{ev.id}</div>
-                  <div className="text-xs text-zinc-500">
-                    {ev.device_id} • {ev.status} • {ev.motion_state ?? "UNKNOWN"}
+                {active && <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" />}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-16 shrink-0 items-center justify-between border-b border-border bg-card/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted lg:hidden"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <h1 className="text-base font-semibold tracking-tight">Overview</h1>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            <div className="hidden items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 sm:flex">
+              <Wifi className="h-3.5 w-3.5" />
+              <span>Live sync</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                if (next) playSosBeep();
+                if ("Notification" in window && Notification.permission === "default") {
+                  Notification.requestPermission();
+                }
+              }}
+              className="flex h-10 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              <span className="hidden sm:inline">{soundEnabled ? "Sound ON" : "Sound OFF"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              aria-label="Toggle theme"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
+          {/* Hero Operations Banner */}
+          <section className="relative overflow-hidden rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-7">
+            <div className="absolute inset-y-0 left-0 w-1 bg-red-500" />
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      activeIncidents.length > 0 ? "bg-red-500 animate-ping" : "bg-emerald-500"
+                    }`}
+                  />
+                  Live operations status
+                </div>
+                <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">
+                  {activeIncidents.length > 0
+                    ? `${activeIncidents.length} active ${
+                        activeIncidents.length === 1 ? "emergency" : "emergencies"
+                      } require attention`
+                    : "All systems clear"}
+                </h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Realtime GPS, MPU6050 telemetry & SOS alerts from ESP32-S3 hardware.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("sos")}
+                className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
+              >
+                Open incident queue
+              </button>
+            </div>
+          </section>
+
+          {/* KPI Grid */}
+          {activeTab === "overview" && (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {stats.map((s) => {
+                const Icon = s.icon;
+                return (
+                  <div
+                    key={s.name}
+                    className="flex min-h-32 flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-sm"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold uppercase tracking-tight text-muted-foreground">
+                        {s.name}
+                      </span>
+                      <div className={`flex h-8 w-8 items-center justify-center rounded-lg border ${s.color}`}>
+                        <Icon className="h-4 w-4" />
+                      </div>
+                    </div>
+                    <div className="mt-4 flex items-baseline gap-2">
+                      <span className="font-mono text-3xl font-bold tabular-nums">{s.value}</span>
+                      {s.pulse && <span className="h-2.5 w-2.5 rounded-full bg-red-500 animate-ping" />}
+                    </div>
+                    <p className="mt-1 text-[11px] text-muted-foreground">{s.desc}</p>
                   </div>
-                </div>
-                <IncidentActions eventId={ev.id} status={ev.status} />
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-    </main>
-  );
-}
+                );
+              })}
+            </div>
+          )}
 
-function KpiCard({ label, value, danger }: { label: string; value: number; danger?: boolean }) {
-  return (
-    <div className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-      <div className="text-xs text-zinc-500">{label}</div>
-      <div className={`mt-1 text-2xl font-semibold ${danger ? "text-red-600" : ""}`}>{value}</div>
+          {/* Hardware Heartbeat Strip */}
+          {activeTab !== "sos" && (
+            <section className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`flex h-11 w-11 items-center justify-center rounded-xl ${
+                    primaryOnline
+                      ? "bg-emerald-500/10 text-emerald-500"
+                      : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {primaryOnline ? <Wifi className="h-5 w-5" /> : <WifiOff className="h-5 w-5" />}
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold">
+                    SOS device · {primaryDevice?.device_id ?? "disha-dev-001"}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {primaryDevice
+                      ? `Last seen ${Math.max(
+                          0,
+                          Math.floor((data.nowMs - primaryDevice.last_seen_ms) / 1000)
+                        )}s ago · Battery ${primaryDevice.battery_pct}% · Sats ${primaryDevice.satellites}`
+                      : "Waiting for ESP32-S3 POST to /api/ingest..."}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`inline-flex w-fit items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${
+                  primaryOnline
+                    ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-500"
+                    : "border-border bg-muted/40 text-muted-foreground"
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    primaryOnline ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground/60"
+                  }`}
+                />
+                {primaryOnline ? "Online" : "Offline"}
+              </span>
+            </section>
+          )}
+
+          {/* Live Map + Live MPU6050 Readings */}
+          {activeTab !== "sos" && (
+            <div className="grid gap-6 lg:grid-cols-2">
+              <section className="rounded-2xl border border-border bg-card p-4 shadow-sm">
+                <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                  <MapPin className="h-4 w-4 text-primary" />
+                  <span>Live GPS Location (Leaflet)</span>
+                </div>
+                <LiveMap devices={data.devices} />
+              </section>
+
+              <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+                <div className="mb-4 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <Activity className="h-4 w-4 text-primary" />
+                    <span>Live MPU6050 Telemetry</span>
+                  </div>
+                  {primaryDevice && (
+                    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                      <BatteryCharging className="h-3.5 w-3.5" />
+                      {primaryDevice.battery_pct}%
+                    </span>
+                  )}
+                </div>
+
+                {primaryDevice ? (
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-xl border border-border bg-muted/30 p-3">
+                      <div className="text-muted-foreground">Motion State</div>
+                      <div className="mt-1 font-mono text-sm font-bold">{primaryDevice.motion_state}</div>
+                    </div>
+                    <div className="rounded-xl border border-border bg-muted/30 p-3">
+                      <div className="text-muted-foreground">GPS Fix</div>
+                      <div className="mt-1 font-mono text-sm font-bold">
+                        {primaryDevice.gps_valid && primaryDevice.lat !== null
+                          ? `${primaryDevice.lat.toFixed(4)}, ${primaryDevice.lng?.toFixed(4)}`
+                          : `Wait (${primaryDevice.satellites} sats)`}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-border bg-muted/30 p-3">
+                      <div className="text-muted-foreground">Accel (g)</div>
+                      <div className="mt-1 font-mono text-sm font-semibold">
+                        X:{primaryDevice.ax.toFixed(2)} Y:{primaryDevice.ay.toFixed(2)} Z:
+                        {primaryDevice.az.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-border bg-muted/30 p-3">
+                      <div className="text-muted-foreground">Gyro (°/s)</div>
+                      <div className="mt-1 font-mono text-sm font-semibold">
+                        X:{primaryDevice.gx.toFixed(0)} Y:{primaryDevice.gy.toFixed(0)} Z:
+                        {primaryDevice.gz.toFixed(0)}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No telemetry received yet.</p>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* Incidents Queue */}
+          {activeTab !== "telemetry" && (
+            <section className="overflow-hidden rounded-2xl border border-red-500/20 bg-card shadow-sm">
+              <div className="flex items-center justify-between border-b border-border p-5">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <AlertCircle
+                    className={`h-4 w-4 ${activeIncidents.length ? "text-red-500" : "text-muted-foreground"}`}
+                  />
+                  <span>SOS Incidents Queue</span>
+                </div>
+              </div>
+              <div className="p-5">
+                {data.incidents.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No emergency incidents recorded.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {data.incidents.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-3"
+                      >
+                        <div>
+                          <div className="font-mono text-sm font-medium">{ev.id}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {ev.device_id} · {ev.status} · {ev.motion_state ?? "UNKNOWN"}
+                          </div>
+                        </div>
+                        <IncidentActions eventId={ev.id} status={ev.status} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
