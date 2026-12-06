@@ -36,3 +36,7 @@ admin/.env*
 *.log
 mobile/android/build/
 .agents/
+
+*.db
+*.db-shm
+*.db-wal
