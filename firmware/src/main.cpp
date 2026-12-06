@@ -20,7 +20,7 @@ namespace {
 constexpr const char* DEVICE_ID = "disha-dev-001";
 constexpr const char* WIFI_SSID = "Disha-Hotspot";
 constexpr const char* WIFI_PASS = "change-me-hotspot";
-constexpr const char* INGEST_URL = "https://your-disha-admin.onrender.com/api/ingest";
+constexpr const char* INGEST_URL = "https://disha-6rd6.onrender.com/api/ingest";
 
 struct HttpPayload {
   char json[448];
