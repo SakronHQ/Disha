@@ -29,8 +29,9 @@ const uint8_t DEVICE_SECRET[32] = {
 const TrustedWifiAp TRUSTED_APS[] = {
     {"Disha-Hotspot", "change-me-hotspot"},
 };
-constexpr const char* HEALTH_URL = "https://us-central1-disha-safety.cloudfunctions.net/health";
-constexpr const char* INGEST_URL = "https://us-central1-disha-safety.cloudfunctions.net/ingestDeviceEvent";
+// ponytail: deployed Vercel domain
+constexpr const char* HEALTH_URL = "https://adminpanel-gamma-ten.vercel.app/api/health";
+constexpr const char* INGEST_URL = "https://adminpanel-gamma-ten.vercel.app/api/ingest-device";
 
 HardwareSerial gpsSerial(1);
 TinyGPSPlus tinyGps;

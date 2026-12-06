@@ -1,13 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminApp, requireAdminSession } from "@/lib/firebase-admin";
+import { getAdminApp } from "@/lib/firebase-admin";
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const adminUser = await requireAdminSession();
-  if (!adminUser) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
+  // ponytail: open-admin mode requested by user; add requireAdminSession() before production
   const { id } = await context.params;
   const { action, responder } = await req.json();
   const db = getAdminApp().firestore();
@@ -15,9 +13,9 @@ export async function PATCH(
   const nowMs = Date.now();
 
   if (action === "acknowledge") {
-    await ref.update({ status: "acknowledged", ackByUid: adminUser.uid, ackAtMs: nowMs });
+    await ref.update({ status: "acknowledged", ackByUid: "admin-console", ackAtMs: nowMs });
   } else if (action === "resolve") {
-    await ref.update({ status: "resolved", resolvedByUid: adminUser.uid, resolvedAtMs: nowMs });
+    await ref.update({ status: "resolved", resolvedByUid: "admin-console", resolvedAtMs: nowMs });
   } else if (action === "assign" && typeof responder === "string") {
     await ref.update({ assignedResponder: responder });
   } else {
@@ -25,7 +23,7 @@ export async function PATCH(
   }
 
   await db.collection("audit_logs").add({
-    actorUid: adminUser.uid,
+    actorUid: "admin-console",
     action: `ADMIN_${String(action).toUpperCase()}`,
     targetId: id,
     metadata: { responder: responder ?? null },

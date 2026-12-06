@@ -1,29 +1,25 @@
-import { getAdminApp, requireAdminSession } from "@/lib/firebase-admin";
-import AdminLogin from "@/components/AdminLogin";
+import { getAdminApp } from "@/lib/firebase-admin";
 import IncidentActions from "@/components/IncidentActions";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const adminUser = await requireAdminSession();
-  if (!adminUser) {
-    return <AdminLogin />;
-  }
+  const db = getAdminApp().firestore();
 
-  const app = getAdminApp();
-  const db = app.firestore();
-  const rtdb = app.database();
-
-  const [usersSnap, devicesSnap, eventsSnap, rtdbStatusSnap] = await Promise.all([
+  const [usersSnap, devicesSnap, eventsSnap] = await Promise.all([
     db.collection("users").count().get(),
     db.collection("devices").get(),
     db.collection("emergency_events").orderBy("triggeredAtMs", "desc").limit(20).get(),
-    rtdb.ref("device_status").get().catch(() => null),
   ]);
 
-  const statusMap = (rtdbStatusSnap?.val() ?? {}) as Record<string, Record<string, unknown>>;
-  const onlineCount = Object.values(statusMap).filter((s) => s.online === true).length;
+  const nowMs = Date.now();
+  const onlineCount = devicesSnap.docs.filter((d) => {
+    const data = d.data();
+    const lastSeen = Number(data.lastSeenMs ?? 0);
+    return data.online === true && nowMs - lastSeen < 120_000;
+  }).length;
   const offlineCount = Math.max(0, devicesSnap.size - onlineCount);
+
   interface AdminEventRow {
     id: string;
     deviceId?: string;
@@ -41,10 +37,10 @@ export default async function DashboardPage() {
       <header className="flex items-center justify-between border-b border-zinc-200 pb-4 dark:border-zinc-800">
         <div>
           <h1 className="text-xl font-semibold">Disha Operations Console</h1>
-          <p className="text-sm text-zinc-500">Signed in as {adminUser.email}</p>
+          <p className="text-sm text-zinc-500">Open Operations Mode (Firestore + Vercel)</p>
         </div>
-        <span className="rounded bg-red-600/10 px-2.5 py-1 text-xs font-medium text-red-600">
-          Admin Authorized
+        <span className="rounded bg-emerald-600/10 px-2.5 py-1 text-xs font-medium text-emerald-500">
+          Live
         </span>
       </header>
 

@@ -1,15 +1,21 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_database/firebase_database.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../domain/models/safety_models.dart';
 
+// ponytail: deployed Vercel URL so no Firebase Cloud Functions / Blaze plan is needed
+const String kAdminApiBaseUrl = String.fromEnvironment(
+  'DISHA_API_URL',
+  defaultValue: 'https://adminpanel-gamma-ten.vercel.app',
+);
+
 class SafetyRepository {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final FirebaseDatabase _rtdb = FirebaseDatabase.instance;
   final FirebaseFunctions _fn = FirebaseFunctions.instance;
 
   Stream<User?> authStateChanges() => _auth.authStateChanges();
@@ -47,18 +53,21 @@ class SafetyRepository {
   }
 
   Stream<DeviceStatus?> watchDeviceStatus(String deviceId) {
-    return _rtdb.ref('device_status/$deviceId').onValue.map((event) {
-      final val = event.snapshot.value;
-      if (val is! Map) return null;
-      return DeviceStatus.fromMap(deviceId, val);
+    return _db.collection('devices').doc(deviceId).snapshots().map((snap) {
+      final data = snap.data();
+      if (data == null) return null;
+      return DeviceStatus.fromMap(deviceId, {
+        ...data,
+        'batteryPct': data['lastBatteryPct'] ?? 0,
+      });
     });
   }
 
   Stream<LocationPoint?> watchLiveLocation(String deviceId) {
-    return _rtdb.ref('live_locations/$deviceId').onValue.map((event) {
-      final val = event.snapshot.value;
-      if (val is! Map) return null;
-      return LocationPoint.fromMap(Map<String, dynamic>.from(val));
+    return _db.collection('devices').doc(deviceId).snapshots().map((snap) {
+      final loc = snap.data()?['lastLocation'];
+      if (loc is! Map) return null;
+      return LocationPoint.fromMap(Map<String, dynamic>.from(loc));
     });
   }
 
@@ -81,8 +90,17 @@ class SafetyRepository {
 
   Future<bool> uploadRelayReport(Map<String, dynamic> report) async {
     try {
-      await _fn.httpsCallable('ingestRelayReport').call(report);
-      return true;
+      final token = await _auth.currentUser?.getIdToken();
+      if (token == null) return false;
+      final client = HttpClient();
+      final req = await client.postUrl(Uri.parse('$kAdminApiBaseUrl/api/ingest-relay'));
+      req.headers.contentType = ContentType.json;
+      req.headers.set('Authorization', 'Bearer $token');
+      req.write(jsonEncode(report));
+      final res = await req.close();
+      await res.drain<void>();
+      client.close();
+      return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {
       return false;
     }
