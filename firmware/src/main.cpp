@@ -18,8 +18,8 @@
 namespace {
 // Configure your Wi-Fi / phone hotspot and deployed Admin URL (Render / Railway)
 constexpr const char* DEVICE_ID = "disha-dev-001";
-constexpr const char* WIFI_SSID = "Disha-Hotspot";
-constexpr const char* WIFI_PASS = "change-me-hotspot";
+constexpr const char* WIFI_SSID = "X";
+constexpr const char* WIFI_PASS = "123456789";
 constexpr const char* INGEST_URL = "https://disha-6rd6.onrender.com/api/ingest";
 
 struct HttpPayload {
@@ -147,8 +147,8 @@ void drawOled(const BatteryReading& bat) {
   strncpy(msgCopy, oledMessage, sizeof(msgCopy) - 1);
   portEXIT_CRITICAL(&msgMux);
   if (msgCopy[0] != '\0') {
-    oled.setCursor(0, 63);
-    oled.printf("MSG:%.16s", msgCopy);
+    oled.setCursor(0, 62);
+    oled.printf("MSG:%.18s", msgCopy);
   }
   oled.sendBuffer();
 }
@@ -193,6 +193,7 @@ void httpWorkerTask(void*) {
               oledMessage[sizeof(oledMessage) - 1] = '\0';
               portEXIT_CRITICAL(&msgMux);
               newAdminMsgPending = (msg[0] != '\0');
+              Serial.printf("[ADMIN MSG] %s\n", msg);
             }
           }
         }
@@ -222,6 +223,7 @@ void setup() {
 
   Wire.beginTransmission(0x3C);
   oledAvailable = (Wire.endTransmission(true) == 0);
+  Serial.printf("[INIT] MPU6050(0x68)=%d OLED(0x3C)=%d\n", mpuAvailable, oledAvailable);
   if (oledAvailable) {
     oled.begin();
     oled.clearBuffer();
